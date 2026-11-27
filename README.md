@@ -1,54 +1,124 @@
-# Berzan Kayan — Embedded & IoT Projects
+# Autoven — Diploma Thesis (2026/27)
 
-Student at an Austrian **HTL for Electronics and Technical Computer Science** (final year, Matura 2026/27).
-I like building things where hardware, networks and software meet: microcontrollers that talk to the
-cloud, smart-home systems, and a voice assistant that runs on my own hardware.
+**Berzan Kayan** · HTL for Electronics and Technical Computer Science, Austria
+
+**HTL diploma thesis, class 5AHELS, school year 2026/27** · team of two · submission April 2027
+**My part:** software-based work: sensor acquisition, control logic, and the backend between the oven and the app.
+**Partner's part:** hardware: schematic, PCB, power supply, mechanical integration.
+
+> **Status (November 2026):** concept, oven analysis, part selection and draft schematic are done.
+> The cloud connection works end to end. Temperature and browning measurement and the control
+> loop are in the proof-of-concept phase. This page shows the plan and what already runs.
+
+<p align="center"><img src="assets/autoven/oven-front.jpg" width="60%" alt="The Siemens built-in oven used for the project"></p>
+
+## The problem
+
+When you cook meat in an oven, you cannot see from the outside when it is done. You open the door,
+guess, or use a separate thermometer. Autoven turns a normal built-in Siemens oven into one that **knows when the meat is done and switches itself off**.
+
+Two measurements decide this:
+
+1. **Core temperature.** The meat is done when the core has stayed at **at least 72 °C for 2 minutes**.
+   The German Federal Institute for Risk Assessment (BfR) recommends 70 °C for 2 minutes. We add 2 °C
+   for the measurement tolerance of the thermocouple.
+2. **Browning.** A camera behind the glass measures how much the surface colour has changed since the
+   start. The meat must reach browning level 3 of 4.
+
+If something goes wrong (oven above 350 °C, sensor broken, firmware crash), a **panic mode** switches
+the heating off immediately, and the oven stays off until someone is there.
+
+## System architecture
+
+```mermaid
+flowchart LR
+  subgraph Oven["Inside the oven"]
+    K["Type-K probe<br/>(meat core)"] --> M1[MAX31855]
+    O["Type-K probe<br/>(oven air)"] --> M2[MAX31855]
+    CAM["ESP32-CAM<br/>browning level 1–4"]
+  end
+  M1 -- SPI --> ESP["Main ESP32<br/>measures · decides · switches"]
+  M2 -- SPI --> ESP
+  CAM -- "ESP-NOW (no router needed)" --> ESP
+  ESP -- GPIO --> R["Relay<br/>bridges mode switch contacts"]
+  R --> H[Heating]
+  ESP -- "HTTPS / REST" --> FB[("Firebase<br/>Realtime Database")]
+  FB <--> APP["Mobile app<br/>live values · start / stop"]
+```
+
+Key design decisions and the reasons for them:
+
+| Decision | Alternatives considered | Why |
+|---|---|---|
+| **Type-K thermocouples + MAX31855** for core and oven temperature *(my decision)* | NTC thermistor with ADC/ADS1115 | Covers the full oven range up to the panic limit, digital SPI output, built-in sensor-fault detection. Trade-off: about ±2 °C accuracy, compensated by the 72 °C target |
+| **Two ESP32s connected over ESP-NOW** *(my decision)* | Camera ESP sends directly to Firebase | The camera uses almost all pins of its board. ESP-NOW works without Wi-Fi, so the browning value still reaches the main ESP32 if the router fails |
+| **Switch-off decision only on the oven** | App or cloud can switch the oven | Safety: if Wi-Fi or the cloud fails, the oven must still switch off. The app can start and stop, but cannot restart after a panic |
+| **Relay bridges two contacts of the original mode switch** | Switching the heating elements directly | The original oven wiring and thermostat stay intact. When there is no power, the relay is open and the oven is off ("fail-safe") |
+| **Firebase Realtime Database over REST** | Own server, MQTT broker | No server to run, free tier, the app framework supports it directly |
+
+## How the oven works: analysis before modification
+
+Before changing anything, we took the oven apart, measured it, and traced the wiring of the
+cam switch and the control board, so we knew exactly where we could connect safely.
 
 <p align="center">
-  <img src="assets/alfred/tv-dashboard-mitternacht.jpg" width="49%" alt="ALFRED TV dashboard">
-  <img src="assets/autoven/app-live-data.png" width="20%" alt="Autoven app showing live data from my ESP32">
-  <img src="assets/smart-relay/mqtt-explorer.png" width="28%" alt="MQTT test of the smart relay">
+  <img src="assets/autoven/cam-switch.jpg" width="45%" alt="Cam switch and wiring inside the oven">
+  <img src="assets/autoven/control-board-analysis.jpg" width="45%" alt="Original control board with marked contacts">
 </p>
 
-## Projects
+## What already runs: ESP32 ↔ cloud ↔ app
 
-| Project | What it is | My part | Status |
-|---|---|---|---|
-| [**Autoven** — diploma thesis](projects/autoven-diploma-thesis.md) | A conventional built-in oven retrofitted with an ESP32, thermocouples and a camera so it detects on its own when meat is done and switches off | Software: sensor acquisition, control logic, ESP32 ↔ cloud backend | In progress (submission April 2027) |
-| [**Smart Relay**](projects/smart-relay.md) — 4th-year project | DIN-rail smart relay: ESP8266 controlled from Home Assistant over MQTT | Software and integration: firmware, Wi-Fi provisioning, MQTT, Home Assistant | Submitted June 2026 |
-| [**ALFRED**](projects/alfred.md) — private project | Voice assistant inspired by J.A.R.V.I.S.: local speech recognition, face recognition, LLM with tools, TV dashboard | Everything (solo project) | In daily use, Raspberry Pi port prepared |
+The backend between the oven and the app is my part. I built and tested a proof of concept on a
+**Seeed XIAO ESP32-C3**:
 
-## Highlights
+- Sends live values (`coreTemp`, `ovenTemp`, `state`, `runningSec`) to `autoven/live` every 10 s,
+  with a server timestamp.
+- Polls `autoven/control` every 2 s for **start / stop** commands from the app, and ignores old
+  commands from before the boot.
+- Stores a history entry with timestamp every 10 s while cooking.
+- Second version reads a **real DHT22 sensor** instead of random values. If the sensor fails, the
+  ESP32 sends nothing, so the app shows "offline" instead of wrong data.
 
-- **End-to-end IoT chain built and tested:** my ESP32 sends live sensor data to a Firebase Realtime
-  Database and receives start/stop commands from a mobile app in under 2 seconds
-  ([code](code/autoven-firebase-poc/)).
-- **Systematic debugging of embedded systems:** traced failures layer by layer (power → boot mode →
-  Wi-Fi → MQTT → GPIO → relay) instead of guessing, and documented every fault with cause and fix.
-- **Engineering decisions with reasons:** chose type-K thermocouples with MAX31855 over a NTC/ADC
-  circuit, ESP-NOW between the two ESP32 boards so the browning value arrives even without Wi-Fi,
-  MQTT instead of a web server on the ESP8266.
-- **Local AI on limited hardware:** speech-to-text (faster-whisper on GPU, streaming Kroko/sherpa-onnx on CPU),
-  text-to-speech (Piper) and face recognition (OpenCV YuNet + SFace) all run offline; measured
-  wake-word accuracy with my own voice (8/8 detected, 0 false alarms) before switching models.
-- **Team workflow:** shared Obsidian vault in Git with daily reports, decision log and automatic sync
-  for the two-person diploma team.
+**Results:**
+- 9 of 9 transmissions arrived over a phone hotspot.
+- Start/stop commands from the app arrived in under 2 s.
+- End-to-end test with my teammate's app in the Android emulator: values updated every 10 s.
 
-## Skills
+<p align="center"><img src="assets/autoven/app-live-data.png" width="30%" alt="App showing live data from the ESP32 (connected, core temperature, state, runtime)"></p>
 
-| Area | Tools and technologies |
+Code: [`code/autoven-firebase-poc`](code/autoven-firebase-poc/)
+
+## Next steps (proof-of-concept plan)
+
+| Test | Goal |
 |---|---|
-| Microcontrollers | ESP32 (DevKit, XIAO ESP32-C3, ESP32-CAM), ESP8266-01S, Arduino, PlatformIO, C/C++ |
-| Interfaces & protocols | SPI, UART, GPIO, MQTT, HTTP/REST, ESP-NOW, Wi-Fi (WPA2-PSK / 802.1X), HDMI-CEC, CalDAV |
-| Sensors & measurement | Type-K thermocouples + MAX31855, DHT22, camera-based colour measurement, multimeter, oscilloscope |
-| Cloud & backend | Firebase Realtime Database (REST), Mosquitto, Home Assistant OS |
-| Python | Audio pipelines, OpenCV, LLM tool calling (OpenAI-compatible API), small HTTP servers |
-| Linux & devices | Raspberry Pi OS, Ubuntu Server, Docker basics, shell scripts |
-| Documentation | LaTeX, Markdown, Mermaid diagrams, Git/GitHub |
-| AI-assisted development | Claude Code and ChatGPT for drafting, reviewing and debugging. I test and explain everything that goes into my projects |
+| A — Temperature | Read two MAX31855, detect broken probes, calibrate in ice water and boiling water |
+| B — Browning | Average colour of the meat area compared with the start image, thresholds for 4 levels, behind oven glass |
+| C — Relay switch-off | No power = off, reset = off, crash = off, over-temperature = off (low voltage only) |
+| D — Communication | ESP-NOW camera → main ESP32 and main ESP32 → Firebase together, measure drop-outs and delay |
+| E — Full test | A to D together on the bench, then in the oven under supervision |
+
+<p align="center"><img src="assets/autoven/wiring-poc-temperature.png" width="75%" alt="Wiring plan for the temperature test: ESP32 DevKit and two MAX31855 on a shared SPI bus"></p>
+
+## Related project work
+
+Next to the thesis, the same team is building the **companion mobile app**. I am responsible for the data layer:
+the Firebase data structure (`live`, `control`, `history`), how commands and measurements flow,
+login and security rules, and push notifications for panic mode and "3 minutes left".
+
+## What I am learning from it
+
+- Safety comes before features. Every function was first asked "what happens if this fails?"
+- Measure first, decide second. The type-K decision came from comparing ranges and tolerances, not from what looked easier.
+- Write decisions down with the reason. With two people and two projects, the decision log saved us many discussions.
+
+## Technologies
+
+ESP32 (DevKit, XIAO ESP32-C3, ESP32-CAM) · C/C++ with Arduino and PlatformIO · SPI · ESP-NOW ·
+type-K thermocouples with MAX31855 · Firebase Realtime Database (REST) · Git and Obsidian for team
+documentation · LaTeX
 
 ## About this repository
 
-This is a showcase. The full source of the diploma thesis is in a private team repository, and
-ALFRED's code stays private because it is connected to personal data. Photos and screenshots are
-from the real projects. Network names and addresses are blacked out.
+This is a public overview of my part of the thesis. The full documentation and the hardware files
+are in a private team repository. Photos and screenshots are from the real project.

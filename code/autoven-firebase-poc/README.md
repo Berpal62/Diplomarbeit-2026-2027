@@ -1,6 +1,6 @@
 # Autoven: ESP32 ↔ Firebase proof of concept
 
-Proof of concept for the backend of my diploma thesis ([Autoven](../../projects/autoven-diploma-thesis.md)).
+Proof of concept for the backend of my diploma thesis ([Autoven](../../README.md)).
 Board: Seeed XIAO ESP32-C3 · sensor: DHT22 on D10 · PlatformIO / Arduino framework.
 Code comments are in German.
 
